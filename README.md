@@ -24,6 +24,10 @@ Automatic summaries of the weekly Vimeo livestream, shown in a dark-mode Android
 
 GitHub cron is UTC and ignores daylight saving, so each night has two cron lines (one covers EST, one EDT). Every run checks both Vimeo sources; videos are de-duplicated by ID and live streams are skipped, so the second run is a harmless retry. Edit the `cron` lines in `.github/workflows/summarize.yml` to change times.
 
+## Catching a missed day
+
+Every run checks the newest 3 videos on each source and skips ones already summarized, so a missed service is picked up automatically by the next run. To go further back, or grab one specific video, open the repo's **Actions** tab, choose **Summarize Service**, tap **Run workflow**, and either raise `count` (e.g. 10) or paste a Vimeo video link into `video_url`. (On a phone, switch the browser to Desktop site to see the button.)
+
 ## If the scraper finds no videos
 
 The failed run uploads a `debug` artifact (one set per source) with a screenshot and every link it saw. Check that your cookies are current and tweak `VIDEO_PATTERNS` in `summarize.py` if Vimeo's URLs differ.

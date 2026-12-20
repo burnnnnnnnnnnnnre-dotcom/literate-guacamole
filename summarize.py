@@ -42,6 +42,12 @@ SOURCES = [
         "label": "Sunday Night Service",
     },
 ]
+# How many of the newest videos to check per source on every run. Anything already
+# summarized is skipped, so a missed service gets picked up automatically by the
+# next run. Raise it from the manual "Run workflow" form to backfill further.
+LATEST_COUNT = max(1, int(os.environ.get("LATEST_COUNT") or 3))
+# Optional: summarize one specific video URL instead (manual runs only).
+VIDEO_URL = (os.environ.get("VIDEO_URL") or "").strip()
 GEMINI_MODEL = "gemini-2.5-flash"
 SUMMARIES_FILE = Path("summaries.json")
 WORK_DIR = Path(".work")
@@ -141,7 +147,7 @@ def video_id_from_url(url: str) -> str:
     return url.rstrip("/").rsplit("/", 1)[-1] or hashlib.sha1(url.encode()).hexdigest()[:12]
 
 
-def find_latest_video_url(target: str, tag: str, cookies: list[dict]) -> str:
+def find_video_urls(target: str, tag: str, cookies: list[dict]) -> list[str]:
     if "/channels/" in target or target.endswith("/videos"):
         pages = [target]
     else:
@@ -180,9 +186,10 @@ def find_latest_video_url(target: str, tag: str, cookies: list[dict]) -> str:
 
             if candidates:
                 browser.close()
-                # Vimeo lists newest first, so the first match is the latest upload.
-                print(f"Latest video: {candidates[0]}")
-                return candidates[0]
+                # Vimeo lists newest first; keep that order, drop duplicates.
+                urls = list(dict.fromkeys(candidates))
+                print(f"Found {len(urls)} videos; newest: {urls[0]}")
+                return urls
 
         browser.close()
     raise RuntimeError(
@@ -277,7 +284,7 @@ def summarize_with_gemini(audio: Path) -> dict:
                 return json.loads(resp.text)
             except Exception as e:
                 last_err = e
-                wait = 20 * attempt
+                wait = 30 * attempt
                 print(f"  Gemini error: {e}. Retrying in {wait}s...")
                 time.sleep(wait)
         raise RuntimeError(f"Gemini failed after retries: {last_err}")
@@ -317,23 +324,22 @@ def service_date_and_label(info: dict, forced_label: str | None = None) -> tuple
 
 
 # --------------------------------------------------------------------------- #
-def process_source(src: dict, cookies: list[dict], cookiefile: Path | None, data: dict) -> bool:
-    """Returns True if a new summary was added."""
-    video_url = find_latest_video_url(src["url"], src["name"], cookies)
+def process_video(video_url: str, forced_label: str | None, cookiefile: Path | None, data: dict) -> bool:
+    """Summarize one video. Returns True if a new summary was added."""
     video_id = video_id_from_url(video_url)
-
     if any(s.get("id") == video_id for s in data["summaries"]):
-        print(f"Video {video_id} is already summarized. Nothing to do.")
+        print(f"  {video_id}: already summarized, skipping.")
         return False
 
+    print(f"  {video_id}: summarizing {video_url}")
     result = download_audio(video_url, cookiefile)
     if result is None:
-        print("Latest video is live or unavailable right now. Will try again next run.")
+        print("  Video is live or unavailable right now. Will try again next run.")
         return False
     audio, info = result
 
     summary = summarize_with_gemini(audio)
-    date, label = service_date_and_label(info, src["label"])
+    date, label = service_date_and_label(info, forced_label)
 
     entry = {
         "id": video_id,
@@ -346,9 +352,17 @@ def process_source(src: dict, cookies: list[dict], cookiefile: Path | None, data
     data["summaries"].insert(0, entry)
     data["summaries"].sort(key=lambda s: (s.get("date", ""), s.get("id", "")), reverse=True)
     SUMMARIES_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    print(f"Saved summary for {date} ({label}).")
+    print(f"  Saved summary for {date} ({label}).")
     audio.unlink(missing_ok=True)
     return True
+
+
+def process_source(src: dict, cookies: list[dict], cookiefile: Path | None, data: dict) -> None:
+    urls = find_video_urls(src["url"], src["name"], cookies)[:LATEST_COUNT]
+    for n, url in enumerate(urls):
+        added = process_video(url, src["label"], cookiefile, data)
+        if added and n < len(urls) - 1:
+            time.sleep(65)  # stay under Gemini's free-tier per-minute token limit
 
 
 def main() -> int:
@@ -359,6 +373,14 @@ def main() -> int:
     cookies = load_cookies()
     cookiefile = write_netscape(cookies, WORK_DIR / "cookies.txt")
     data = load_summaries()
+
+    # Manual one-off: summarize exactly this video.
+    if VIDEO_URL:
+        url = VIDEO_URL.split("?")[0].rstrip("/")
+        label = SOURCES[1]["label"] if "/channels/" in url else None
+        print(f"Manual run for {url}")
+        process_video(url, label, cookiefile, data)
+        return 0
 
     failures = 0
     for src in SOURCES:
