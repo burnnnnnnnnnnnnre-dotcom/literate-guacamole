@@ -409,6 +409,8 @@ unless they are central to the message. Write in plain, neutral language."""
 
 
 def summarize_with_gemini(audio: Path) -> dict:
+    if not os.environ.get("GEMINI_API_KEY"):
+        raise RuntimeError("GEMINI_API_KEY secret is not set (repo Settings > Secrets and variables > Actions)")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
     ST.video_phase(0.38, "Uploading audio to Gemini")
@@ -577,8 +579,7 @@ def process_source(src: dict, idx: int, cookies: list[dict], cookiefile: Path | 
 
 def run() -> int:
     if not os.environ.get("GEMINI_API_KEY"):
-        ST.say("ERROR: GEMINI_API_KEY secret is not set")
-        return 1
+        ST.say("WARNING: GEMINI_API_KEY secret is not set - will check Vimeo but cannot summarize")
 
     cookies = load_cookies()
     cookiefile = write_netscape(cookies, WORK_DIR / "cookies.txt")
