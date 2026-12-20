@@ -45,7 +45,8 @@ VIDEO_URL = (os.environ.get("VIDEO_URL") or "").strip()
 TARGET_DATE = (os.environ.get("TARGET_DATE") or "").strip()
 # Optional (manual runs): re-summarize even if the video is already in summaries.json.
 FORCE = (os.environ.get("FORCE") or "").strip().lower() == "true"
-GEMINI_MODEL = "gemini-2.5-flash"
+# gemini-2.5-flash is closed to new accounts; override with the GEMINI_MODEL env var if needed.
+GEMINI_MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
 SUMMARIES_FILE = Path("summaries.json")
 WORK_DIR = Path(".work")
 DEBUG_DIR = Path("debug")
@@ -613,6 +614,12 @@ def gemini_selftest() -> int:
     ST.say(f"Gemini key present: {bool(key)} (length {len(key)})")
     try:
         client = genai.Client(api_key=key)
+        names = sorted(
+            m.name.replace("models/", "") for m in client.models.list()
+            if "flash" in (m.name or "") and "generateContent" in (getattr(m, "supported_actions", None) or ["generateContent"])
+        )
+        ST.say("Flash models available to this key: " + ", ".join(names)[:600])
+        ST.say(f"Testing model: {GEMINI_MODEL}")
         resp = client.models.generate_content(model=GEMINI_MODEL, contents="Reply with the single word: ok")
         ST.say(f"Gemini replied: {(resp.text or '').strip()[:60]}")
         return 0
