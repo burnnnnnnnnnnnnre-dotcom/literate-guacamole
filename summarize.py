@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -497,31 +497,63 @@ def load_summaries() -> dict:
     return {"summaries": []}
 
 
+TITLE_DATE = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)")
+
+
+def _from_title(title: str | None) -> tuple[date, str | None] | None:
+    """Titles look like '12-16-26 Wed'. Returns (service date, 'morning'|'night'|None)."""
+    m = TITLE_DATE.search(title or "")
+    if not m:
+        return None
+    mo, d, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    y += 2000 if y < 100 else 0
+    try:
+        day = date(y, mo, d)
+    except ValueError:
+        return None
+    t = (title or "").lower()
+    if re.search(r"\b(am|a\.m\.|morning)\b", t):
+        part = "morning"
+    elif re.search(r"\b(pm|p\.m\.|night|evening)\b", t):
+        part = "night"
+    else:
+        part = None
+    return day, part
+
+
 def service_date_and_label(info: dict) -> tuple[str, str]:
-    """Work out the service date and name from when the video was streamed (US Eastern)."""
+    """Work out the service date and name.
+
+    The title (e.g. '12-16-26 Wed') is trusted first because Vimeo's timestamp is
+    usually the upload/creation time, which can be days off. The timestamp is only
+    a fallback (and is used to split Sunday into morning vs night when the title
+    doesn't say)."""
     ts = info.get("timestamp") or info.get("release_timestamp")
-    if ts:
-        dt = datetime.fromtimestamp(ts, tz=LOCAL_TZ)
-    elif info.get("upload_date"):
-        dt = datetime.strptime(info["upload_date"], "%Y%m%d").replace(hour=12, tzinfo=LOCAL_TZ)
-    else:
-        dt = datetime.now(LOCAL_TZ)
+    ts_dt = datetime.fromtimestamp(ts, tz=LOCAL_TZ) if ts else None
+    if ts_dt is None and info.get("upload_date"):
+        ts_dt = datetime.strptime(info["upload_date"], "%Y%m%d").replace(hour=12, tzinfo=LOCAL_TZ)
 
-    # A recording stamped after midnight belongs to the evening before.
-    if dt.hour < 6:
-        dt -= timedelta(days=1)
-        evening = True
+    parsed = _from_title(info.get("title"))
+    if parsed:
+        day, part = parsed
+        if part is None and ts_dt is not None and ts_dt.date() == day:
+            part = "night" if ts_dt.hour >= 15 else "morning"
     else:
-        evening = dt.hour >= 15
+        dt = ts_dt or datetime.now(LOCAL_TZ)
+        if dt.hour < 6:  # stamped after midnight: belongs to the evening before
+            dt -= timedelta(days=1)
+            part = "night"
+        else:
+            part = "night" if dt.hour >= 15 else "morning"
+        day = dt.date()
 
-    weekday = dt.weekday()
-    if weekday == 6:
-        label = "Sunday Night Service" if evening else "Sunday Morning Service"
-    elif weekday == 2:
-        label = "Wednesday Night Service" if evening else "Wednesday Service"
+    if day.weekday() == 6:
+        label = {"morning": "Sunday Morning Service", "night": "Sunday Night Service"}.get(part, "Sunday Service")
+    elif day.weekday() == 2:
+        label = "Wednesday Night Service"
     else:
         label = "Special Service"  # a one-off / random preaching
-    return dt.strftime("%Y-%m-%d"), label
+    return day.strftime("%Y-%m-%d"), label
 
 
 def peek_info(url: str, cookiefile: Path | None) -> dict | None:
