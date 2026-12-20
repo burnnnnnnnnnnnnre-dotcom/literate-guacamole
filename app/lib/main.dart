@@ -639,6 +639,25 @@ String _ago(DateTime? d) {
   return '${secs ~/ 86400} d ago';
 }
 
+/// With a saved token the status is read straight from GitHub's API (live).
+/// Without one it comes from the public raw copy, which GitHub caches for up to
+/// about 5 minutes.
+Future<http.Response> _getStatus(String? token) {
+  if (token != null && token.isNotEmpty) {
+    return http.get(
+      Uri.parse('https://api.github.com/repos/$kRepo/contents/status.json?ref=status'),
+      headers: {
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/vnd.github.raw+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    ).timeout(const Duration(seconds: 15));
+  }
+  return http
+      .get(Uri.parse('$kStatusUrl?t=${DateTime.now().millisecondsSinceEpoch}'))
+      .timeout(const Duration(seconds: 15));
+}
+
 class ConsolePage extends StatefulWidget {
   final bool active;
   const ConsolePage({super.key, required this.active});
@@ -688,9 +707,12 @@ class _ConsolePageState extends State<ConsolePage> {
 
   Future<void> _fetch() async {
     try {
-      final uri = Uri.parse(
-          '$kStatusUrl?t=${DateTime.now().millisecondsSinceEpoch}');
-      final res = await http.get(uri).timeout(const Duration(seconds: 15));
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_tokenKey);
+      var res = await _getStatus(token);
+      if (token != null && (res.statusCode == 401 || res.statusCode == 403)) {
+        res = await _getStatus(null); // bad token: fall back to the public copy
+      }
       if (!mounted) return;
       if (res.statusCode == 404) {
         setState(() {
