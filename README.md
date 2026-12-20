@@ -16,13 +16,17 @@ Automatic summaries of the weekly Vimeo livestream, shown in a dark-mode Android
 
 ## Schedule
 
-| Service | Vimeo source | Time (ET) | Summary runs |
-|---|---|---|---|
-| Sunday morning | event page | starts 10:45 AM, ends ~12:30 PM | Sunday 9-11 PM ET |
-| Sunday night | `vimeo.com/channels/cod` | about 6-8 PM | Sunday 9-11 PM ET |
-| Wednesday night | event page | starts 7:00 PM, ends ~8:45 PM | Wednesday 9-11 PM ET |
+| Service | Starts / ends (ET) | Checked |
+|---|---|---|
+| Sunday morning | 10:45 AM / ~12:30 PM | Sunday ~2 PM |
+| Sunday night | ~6 PM / ~8 PM | Sunday 9-11 PM |
+| Wednesday night | 7:00 PM / ~8:45 PM | Wednesday 9-11 PM |
 
-GitHub cron is UTC and ignores daylight saving, so each night has two cron lines (one covers EST, one EDT). Every run checks both Vimeo sources; videos are de-duplicated by ID and live streams are skipped, so the second run is a harmless retry. Edit the `cron` lines in `.github/workflows/summarize.yml` to change times.
+Every check looks at **both** Vimeo pages (the event page and `vimeo.com/channels/cod`) for anything new, so nothing is tied to a particular source. Each video is named from when it was streamed: Sunday before 3 PM is the morning service, Sunday evening is the night service, Wednesday is the Wednesday night service, and any other day is a "Special Service". GitHub cron is UTC and ignores daylight saving, so each check has two lines (EST and EDT). Videos are de-duplicated by ID and live streams are skipped, so the second line is a harmless retry.
+
+## Calendar tab
+
+Toggle between **Services** (Sundays morning and night plus Wednesdays, with a check mark or "missing" for each) and **Full month**. Tap a day to read its summaries. From there you can start a run for that day, re-run a day that already has a summary, or paste a Vimeo link for a one-off preaching. Starting a run from the phone needs a GitHub token with only **Actions: Read and write** on this repo; paste it via the key icon (it is stored on the phone only).
 
 ## Console tab
 

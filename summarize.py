@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -27,21 +28,12 @@ from pydantic import BaseModel
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import match_filter_func
 
-# Each source is a Vimeo page whose newest video gets summarized.
-#  - The event page carries the Sunday morning and Wednesday night services
-#    (labelled automatically from the day of the week).
-#  - The channel carries the separate Sunday night service.
+# Every run checks ALL of these Vimeo pages for new videos. Nothing is tied to a
+# particular source: each video is labelled from when it was streamed (see
+# service_date_and_label), so regular and one-off services are handled the same way.
 SOURCES = [
-    {
-        "name": "event",
-        "url": os.environ.get("TARGET_URL", "https://vimeo.com/event/5071985").rstrip("/"),
-        "label": None,
-    },
-    {
-        "name": "sunday-night",
-        "url": os.environ.get("NIGHT_URL", "https://vimeo.com/channels/cod").rstrip("/"),
-        "label": "Sunday Night Service",
-    },
+    {"name": "event", "url": os.environ.get("TARGET_URL", "https://vimeo.com/event/5071985").rstrip("/")},
+    {"name": "channel", "url": os.environ.get("NIGHT_URL", "https://vimeo.com/channels/cod").rstrip("/")},
 ]
 # How many of the newest videos to check per source on every run. Anything already
 # summarized is skipped, so a missed service gets picked up automatically by the
@@ -49,6 +41,10 @@ SOURCES = [
 LATEST_COUNT = max(1, int(os.environ.get("LATEST_COUNT") or 3))
 # Optional: summarize one specific video URL instead (manual runs only).
 VIDEO_URL = (os.environ.get("VIDEO_URL") or "").strip()
+# Optional (manual runs): only summarize videos streamed on this date (YYYY-MM-DD).
+TARGET_DATE = (os.environ.get("TARGET_DATE") or "").strip()
+# Optional (manual runs): re-summarize even if the video is already in summaries.json.
+FORCE = (os.environ.get("FORCE") or "").strip().lower() == "true"
 GEMINI_MODEL = "gemini-2.5-flash"
 SUMMARIES_FILE = Path("summaries.json")
 WORK_DIR = Path(".work")
@@ -86,6 +82,7 @@ class Status:
         self.phase = 0.0
         self.added = 0
         self.started = _now_iso()
+        shutil.rmtree(STATUS_DIR, ignore_errors=True)  # discard the workflow's early "starting" stub
         self._last = 0.0
         self._ready = False
         self._committed = False
@@ -466,30 +463,55 @@ def load_summaries() -> dict:
     return {"summaries": []}
 
 
-def service_date_and_label(info: dict, forced_label: str | None = None) -> tuple[str, str]:
+def service_date_and_label(info: dict) -> tuple[str, str]:
+    """Work out the service date and name from when the video was streamed (US Eastern)."""
     ts = info.get("timestamp") or info.get("release_timestamp")
     if ts:
         dt = datetime.fromtimestamp(ts, tz=LOCAL_TZ)
     elif info.get("upload_date"):
-        dt = datetime.strptime(info["upload_date"], "%Y%m%d").replace(tzinfo=LOCAL_TZ)
+        dt = datetime.strptime(info["upload_date"], "%Y%m%d").replace(hour=12, tzinfo=LOCAL_TZ)
     else:
         dt = datetime.now(LOCAL_TZ)
-    # A Wednesday-night recording can be stamped after midnight (Thursday);
-    # shifting back 6 hours keeps it on the day the service actually happened.
-    dt = dt - timedelta(hours=6)
-    label = forced_label or {6: "Sunday Service", 2: "Wednesday Night Service"}.get(dt.weekday(), "Service")
+
+    # A recording stamped after midnight belongs to the evening before.
+    if dt.hour < 6:
+        dt -= timedelta(days=1)
+        evening = True
+    else:
+        evening = dt.hour >= 15
+
+    weekday = dt.weekday()
+    if weekday == 6:
+        label = "Sunday Night Service" if evening else "Sunday Morning Service"
+    elif weekday == 2:
+        label = "Wednesday Night Service" if evening else "Wednesday Service"
+    else:
+        label = "Special Service"  # a one-off / random preaching
     return dt.strftime("%Y-%m-%d"), label
 
 
-# --------------------------------------------------------------------------- #
-def process_video(video_url: str, forced_label: str | None, cookiefile: Path | None, data: dict) -> bool:
+def peek_info(url: str, cookiefile: Path | None) -> dict | None:
+    """Fetch a video's metadata (no download) so we can read its date."""
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+            "http_headers": {"Referer": "https://vimeo.com/"}}
+    if cookiefile:
+        opts["cookiefile"] = str(cookiefile)
+    try:
+        with YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=False)
+    except Exception as e:
+        ST.say(f"Couldn't read details for {url.rsplit('/', 1)[-1]}: {type(e).__name__}")
+        return None
+
+
+def process_video(video_url: str, cookiefile: Path | None, data: dict) -> bool:
     """Summarize one video. Returns True if a new summary was added."""
     video_id = video_id_from_url(video_url)
-    if any(s.get("id") == video_id for s in data["summaries"]):
+    if any(s.get("id") == video_id for s in data["summaries"]) and not FORCE:
         ST.say(f"{video_id}: already summarized, skipping")
         return False
 
-    ST.say(f"New video {video_id}")
+    ST.say(f"{'Re-running' if FORCE else 'New'} video {video_id}")
     ST.video_phase(0.02, "Downloading audio")
     result = download_audio(video_url, cookiefile)
     if result is None:
@@ -499,7 +521,7 @@ def process_video(video_url: str, forced_label: str | None, cookiefile: Path | N
 
     summary = summarize_with_gemini(audio)
     ST.video_phase(0.97, "Saving summary")
-    date, label = service_date_and_label(info, forced_label)
+    date, label = service_date_and_label(info)
 
     entry = {
         "id": video_id,
@@ -509,6 +531,7 @@ def process_video(video_url: str, forced_label: str | None, cookiefile: Path | N
         "video_url": video_url,
         **summary,
     }
+    data["summaries"] = [s for s in data["summaries"] if s.get("id") != video_id]  # replace on re-run
     data["summaries"].insert(0, entry)
     data["summaries"].sort(key=lambda s: (s.get("date", ""), s.get("id", "")), reverse=True)
     SUMMARIES_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -519,14 +542,33 @@ def process_video(video_url: str, forced_label: str | None, cookiefile: Path | N
 
 def process_source(src: dict, idx: int, cookies: list[dict], cookiefile: Path | None, data: dict) -> None:
     ST.begin_source(idx, src["name"])
-    urls = find_video_urls(src["url"], src["name"], cookies)[:LATEST_COUNT]
+    scan = max(LATEST_COUNT, 15) if TARGET_DATE else LATEST_COUNT
+    urls = find_video_urls(src["url"], src["name"], cookies)[:scan]
     done_ids = {s.get("id") for s in data["summaries"]}
-    plan = [u for u in urls if video_id_from_url(u) not in done_ids]
-    ST.src_total, ST.src_done = len(plan), 0
-    ST.say(f"Checked {len(urls)} newest videos: {len(plan)} new, {len(urls) - len(plan)} already done")
 
+    if TARGET_DATE:
+        # Manual "check this day" run: read each recent video's date, keep the matches.
+        plan = []
+        for n, u in enumerate(urls):
+            ST.set_step(f"Checking video dates ({n + 1}/{len(urls)})")
+            info = peek_info(u, cookiefile)
+            if not info:
+                continue
+            day, _ = service_date_and_label(info)
+            if day != TARGET_DATE:
+                continue
+            if FORCE or video_id_from_url(u) not in done_ids:
+                plan.append(u)
+            else:
+                ST.say(f"{video_id_from_url(u)}: {TARGET_DATE} is already summarized (use re-run to redo it)")
+        ST.say(f"{len(plan)} video(s) to do for {TARGET_DATE}")
+    else:
+        plan = [u for u in urls if video_id_from_url(u) not in done_ids]
+        ST.say(f"Checked {len(urls)} newest videos: {len(plan)} new, {len(urls) - len(plan)} already done")
+
+    ST.src_total, ST.src_done = len(plan), 0
     for n, url in enumerate(plan):
-        added = process_video(url, src["label"], cookiefile, data)
+        added = process_video(url, cookiefile, data)
         ST.video_finished(added)
         if added and n < len(plan) - 1:
             ST.set_step("Pausing 65 s (Gemini free-tier rate limit)")
@@ -545,11 +587,10 @@ def run() -> int:
     # Manual one-off: summarize exactly this video.
     if VIDEO_URL:
         url = VIDEO_URL.split("?")[0].rstrip("/")
-        label = SOURCES[1]["label"] if "/channels/" in url else None
         ST.n_sources = 1
         ST.begin_source(0, "manual")
         ST.src_total = 1
-        ST.video_finished(process_video(url, label, cookiefile, data))
+        ST.video_finished(process_video(url, cookiefile, data))
         return 0
 
     failures = 0

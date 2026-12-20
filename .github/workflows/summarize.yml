@@ -2,17 +2,20 @@ name: Summarize Service
 
 on:
   schedule:
-    # Cron is always UTC and ignores daylight saving, so each night has two
-    # runs that cover both EST and EDT. Every run checks all sources; videos are
-    # de-duplicated by ID and live streams are skipped, so the second run is a
-    # harmless retry (and catches a recording Vimeo was slow to process).
+    # Cron is always UTC and ignores daylight saving, so each check has two lines
+    # that cover both EST and EDT. EVERY run checks ALL Vimeo sources for anything
+    # new (videos are de-duplicated by ID and live streams are skipped), so a second
+    # line is a harmless retry and a missed service is picked up automatically.
     #
-    # Sunday: morning service (ends ~12:30 PM) and night service (6-8 PM)
-    - cron: "0 2 * * 1"    # Sunday 10 PM EDT / 9 PM EST
-    - cron: "0 3 * * 1"    # Sunday 11 PM EDT / 10 PM EST
-    # Wednesday night service (7:00-8:45 PM)
-    - cron: "0 2 * * 4"    # Wednesday 10 PM EDT / 9 PM EST
-    - cron: "0 3 * * 4"    # Wednesday 11 PM EDT / 10 PM EST
+    # Sunday morning service (ends ~12:30 PM): check ~2 PM ET
+    - cron: "0 18 * * 0"   # 2 PM EDT / 1 PM EST
+    - cron: "0 19 * * 0"   # 3 PM EDT / 2 PM EST
+    # Sunday night service (ends ~8 PM): check 9-11 PM ET
+    - cron: "0 2 * * 1"    # 10 PM EDT / 9 PM EST
+    - cron: "0 3 * * 1"    # 11 PM EDT / 10 PM EST
+    # Wednesday night service (ends ~8:45 PM): check 9-11 PM ET
+    - cron: "0 2 * * 4"    # 10 PM EDT / 9 PM EST
+    - cron: "0 3 * * 4"    # 11 PM EDT / 10 PM EST
   workflow_dispatch:       # manual run: Actions tab -> Summarize Service -> Run workflow
     inputs:
       count:
@@ -21,6 +24,12 @@ on:
       video_url:
         description: "Optional: summarize one specific Vimeo video URL instead"
         default: ""
+      date:
+        description: "Optional: only summarize videos streamed on this date (YYYY-MM-DD)"
+        default: ""
+      force:
+        description: "Set to true to re-summarize videos that already have a summary"
+        default: "false"
 
 permissions:
   contents: write
@@ -35,6 +44,22 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # Lets the app's Console tab show "starting" right away, before the slow setup steps.
+      - name: Publish starting status
+        continue-on-error: true
+        run: |
+          mkdir .status && cd .status
+          git init -q -b status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cat > status.json <<EOF
+          {"state":"running","step":"Setting up the cloud job","source":"","progress":0.02,"started":"$NOW","updated":"$NOW","run_url":"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}","log":[{"t":"$(TZ=America/New_York date +%H:%M:%S)","msg":"Run started - installing tools"}]}
+          EOF
+          git add status.json
+          git commit -q -m status
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" status
 
       - uses: actions/setup-python@v5
         with:
@@ -57,6 +82,8 @@ jobs:
           NIGHT_URL: https://vimeo.com/channels/cod        # Sunday night
           LATEST_COUNT: ${{ inputs.count || '3' }}
           VIDEO_URL: ${{ inputs.video_url }}
+          TARGET_DATE: ${{ inputs.date }}
+          FORCE: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ github.token }}   # lets the job publish live status for the app's Console tab
         run: python summarize.py
 
