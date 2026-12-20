@@ -1,0 +1,11 @@
+__pycache__/
+.work/
+debug/
+# Flutter android scaffolding is generated in CI by `flutter create`
+app/android/
+app/ios/
+app/build/
+app/.dart_tool/
+app/.flutter-plugins*
+app/.packages
+app/pubspec.lock

@@ -1,0 +1,62 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "summaries.json"   # the app reads this live, so no rebuild needed
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish the APK as a Release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project files
+        run: |
+          flutter create --platforms=android --org com.openbore --project-name church_open_bore .
+          rm -rf test
+
+      - name: Set app name and internet permission
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' "$M" || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' "$M"
+          sed -i 's#android:label="[^"]*"#android:label="Church of the Open Bore"#' "$M"
+
+      - run: flutter pub get
+
+      - run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: church-of-the-open-bore-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+
+      # Public download link that works in any phone browser, no sign-in needed:
+      # https://github.com/<user>/<repo>/releases/tag/latest
+      - name: Publish APK as a Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest APK
+          body: Newest build of Church of the Open Bore. Download app-release.apk and install it.
+          files: app/build/app/outputs/flutter-apk/app-release.apk
+          make_latest: true
