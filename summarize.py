@@ -469,7 +469,11 @@ def summarize_with_gemini(audio: Path) -> dict:
             except Exception as e:
                 last_err = e
                 wait = 30 * attempt
-                ST.say(f"Gemini error: {type(e).__name__}. Retrying in {wait}s")
+                code = getattr(e, "code", None)
+                ST.say(f"Gemini error {code or ''}: {_short(e)}")
+                if code in (400, 401, 403, 404):  # won't fix itself - don't waste retries
+                    raise RuntimeError(f"Gemini rejected the request ({code}): {_short(e)}") from e
+                ST.say(f"Retrying in {wait}s")
                 time.sleep(wait)
         raise RuntimeError(f"Gemini failed after retries: {last_err}")
     finally:
@@ -603,7 +607,23 @@ def process_source(src: dict, idx: int, cookies: list[dict], cookiefile: Path | 
             time.sleep(65)
 
 
+def gemini_selftest() -> int:
+    """Quick check of the Gemini key/model without downloading anything."""
+    key = os.environ.get("GEMINI_API_KEY", "")
+    ST.say(f"Gemini key present: {bool(key)} (length {len(key)})")
+    try:
+        client = genai.Client(api_key=key)
+        resp = client.models.generate_content(model=GEMINI_MODEL, contents="Reply with the single word: ok")
+        ST.say(f"Gemini replied: {(resp.text or '').strip()[:60]}")
+        return 0
+    except Exception as e:
+        ST.say(f"Gemini error {getattr(e, 'code', '')}: {_short(e)}")
+        return 1
+
+
 def run() -> int:
+    if os.environ.get("GEMINI_TEST", "").lower() == "true":
+        return gemini_selftest()
     if not os.environ.get("GEMINI_API_KEY"):
         ST.say("WARNING: GEMINI_API_KEY secret is not set - will check Vimeo but cannot summarize")
 

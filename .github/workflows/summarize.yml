@@ -27,6 +27,9 @@ on:
       date:
         description: "Optional: only summarize videos streamed on this date (YYYY-MM-DD)"
         default: ""
+      gemini_test:
+        description: "Set to true to only test the Gemini key (no downloading)"
+        default: "false"
       force:
         description: "Set to true to re-summarize videos that already have a summary"
         default: "false"
@@ -86,6 +89,7 @@ jobs:
           VIDEO_URL: ${{ inputs.video_url }}
           TARGET_DATE: ${{ inputs.date }}
           FORCE: ${{ inputs.force }}
+          GEMINI_TEST: ${{ inputs.gemini_test }}
           GITHUB_TOKEN: ${{ github.token }}   # lets the job publish live status for the app's Console tab
         run: python summarize.py
 
