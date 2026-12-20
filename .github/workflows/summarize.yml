@@ -57,6 +57,7 @@ jobs:
           NIGHT_URL: https://vimeo.com/channels/cod        # Sunday night
           LATEST_COUNT: ${{ inputs.count || '3' }}
           VIDEO_URL: ${{ inputs.video_url }}
+          GITHUB_TOKEN: ${{ github.token }}   # lets the job publish live status for the app's Console tab
         run: python summarize.py
 
       - name: Commit new summary

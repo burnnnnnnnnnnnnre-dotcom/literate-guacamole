@@ -13,9 +13,10 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -56,6 +57,158 @@ LOCAL_TZ = ZoneInfo("America/New_York")
 
 WORK_DIR.mkdir(exist_ok=True)
 DEBUG_DIR.mkdir(exist_ok=True)
+
+
+# --------------------------------------------------------------------------- #
+# Live status (feeds the app's Console tab)
+# Published as status.json on a separate "status" branch that is force-pushed as a
+# single commit, so it never adds history to main. Failures here never break a run.
+# --------------------------------------------------------------------------- #
+STATUS_DIR = Path(".status")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Status:
+    MIN_INTERVAL = 6  # seconds between non-forced publishes
+
+    def __init__(self) -> None:
+        self.state = "running"
+        self.step = "Starting"
+        self.log: list[dict] = []
+        self.n_sources = len(SOURCES)
+        self.src_idx = 0
+        self.src_name = ""
+        self.src_total: int | None = None  # None until the source has been scanned
+        self.src_done = 0
+        self.phase = 0.0
+        self.added = 0
+        self.started = _now_iso()
+        self._last = 0.0
+        self._ready = False
+        self._committed = False
+        self._fails = 0
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        token = os.environ.get("GITHUB_TOKEN", "")
+        self.remote = os.environ.get("STATUS_REMOTE") or (
+            f"https://x-access-token:{token}@github.com/{repo}.git" if repo and token else ""
+        )
+        self.run_url = (
+            f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}"
+            f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+            if repo and os.environ.get("GITHUB_RUN_ID") else ""
+        )
+
+    # -- progress ----------------------------------------------------------
+    @property
+    def progress(self) -> float:
+        if self.state != "running":
+            return 1.0
+        if self.src_total is None:
+            inner = 0.0
+        elif self.src_total == 0:
+            inner = 1.0
+        else:
+            inner = min(1.0, (self.src_done + self.phase) / self.src_total)
+        return min(0.99, (self.src_idx + inner) / max(self.n_sources, 1))
+
+    def snapshot(self) -> dict:
+        return {
+            "state": self.state,
+            "step": self.step,
+            "source": self.src_name,
+            "progress": round(self.progress, 3),
+            "started": self.started,
+            "updated": _now_iso(),
+            "run_url": self.run_url,
+            "log": self.log[-80:],
+        }
+
+    # -- updates -----------------------------------------------------------
+    def say(self, msg: str) -> None:
+        print(msg, flush=True)
+        self.log.append({"t": datetime.now(LOCAL_TZ).strftime("%H:%M:%S"), "msg": msg.strip()})
+        self.publish()
+
+    def set_step(self, text: str) -> None:
+        self.step = text
+        self.publish()
+
+    def video_phase(self, fraction: float, text: str) -> None:
+        self.phase = max(0.0, min(1.0, fraction))
+        self.step = text
+        self.publish()
+
+    def begin_source(self, idx: int, name: str) -> None:
+        self.src_idx, self.src_name = idx, name
+        self.src_total, self.src_done, self.phase = None, 0, 0.0
+        self.say(f"--- Source: {name} ---")
+
+    def video_finished(self, added: bool) -> None:
+        if added:
+            self.src_done += 1
+            self.added += 1
+        elif self.src_total:
+            self.src_total -= 1  # planned but not processed (e.g. still live)
+        self.phase = 0.0
+
+    def finish(self, error: bool) -> None:
+        self.state = "error" if error else "idle"
+        n = self.added
+        what = f"{n} new summar{'y' if n == 1 else 'ies'}"
+        self.step = f"Finished with errors - {what}" if error else f"Finished - {what}"
+        self.src_name = ""
+        self.say(self.step)
+        self.publish(force=True)
+
+    # -- publishing --------------------------------------------------------
+    def _git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", str(STATUS_DIR), *args], check=True,
+                       capture_output=True, timeout=90)
+
+    def publish(self, force: bool = False) -> None:
+        if not self.remote or self._fails >= 3:
+            return
+        now = time.time()
+        if not force and now - self._last < self.MIN_INTERVAL:
+            return
+        self._last = now
+        try:
+            STATUS_DIR.mkdir(exist_ok=True)
+            (STATUS_DIR / "status.json").write_text(
+                json.dumps(self.snapshot(), ensure_ascii=False))
+            if not self._ready:
+                self._git("init", "-q", "-b", "status")
+                self._git("config", "user.name", "github-actions[bot]")
+                self._git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+                self._git("remote", "add", "origin", self.remote)
+                self._ready = True
+            self._git("add", "status.json")
+            if self._committed:
+                self._git("commit", "-q", "--amend", "-m", "status")
+            else:
+                self._git("commit", "-q", "-m", "status")
+                self._committed = True
+            self._git("push", "-q", "--force", "origin", "status")
+            self._fails = 0
+        except Exception as e:  # never let status reporting break the real job
+            self._fails += 1
+            print(f"(status publish failed: {type(e).__name__})", flush=True)
+
+
+ST = Status()
+
+
+def _dl_hook(d: dict) -> None:
+    if d.get("status") == "downloading":
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        got = d.get("downloaded_bytes") or 0
+        if total:
+            ST.video_phase(0.02 + 0.33 * got / total, f"Downloading audio ({got * 100 // total}%)")
+    elif d.get("status") == "finished":
+        ST.video_phase(0.35, "Converting audio")
 
 
 # --------------------------------------------------------------------------- #
@@ -148,6 +301,7 @@ def video_id_from_url(url: str) -> str:
 
 
 def find_video_urls(target: str, tag: str, cookies: list[dict]) -> list[str]:
+    ST.set_step("Looking for the newest videos")
     if "/channels/" in target or target.endswith("/videos"):
         pages = [target]
     else:
@@ -188,7 +342,7 @@ def find_video_urls(target: str, tag: str, cookies: list[dict]) -> list[str]:
                 browser.close()
                 # Vimeo lists newest first; keep that order, drop duplicates.
                 urls = list(dict.fromkeys(candidates))
-                print(f"Found {len(urls)} videos; newest: {urls[0]}")
+                ST.say(f"Found {len(urls)} videos on the page")
                 return urls
 
         browser.close()
@@ -215,6 +369,7 @@ def download_audio(url: str, cookiefile: Path | None) -> tuple[Path, dict] | Non
         # mono + 16 kHz keeps the file small and is plenty for speech
         "postprocessor_args": {"ffmpeg": ["-ac", "1", "-ar", "16000"]},
         "http_headers": {"Referer": "https://vimeo.com/"},
+        "progress_hooks": [_dl_hook],
     }
     if cookiefile:
         opts["cookiefile"] = str(cookiefile)
@@ -226,7 +381,7 @@ def download_audio(url: str, cookiefile: Path | None) -> tuple[Path, dict] | Non
     audio = WORK_DIR / "audio.mp3"
     if not info or not audio.exists():
         return None
-    print(f"Downloaded audio: {audio.stat().st_size / 1_000_000:.1f} MB")
+    ST.say(f"Audio ready ({audio.stat().st_size / 1_000_000:.1f} MB)")
     return audio, info
 
 
@@ -259,10 +414,12 @@ unless they are central to the message. Write in plain, neutral language."""
 def summarize_with_gemini(audio: Path) -> dict:
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
-    print("Uploading audio to Gemini...")
+    ST.video_phase(0.38, "Uploading audio to Gemini")
+    ST.say("Uploading audio to Gemini")
     uploaded = client.files.upload(file=str(audio), config={"mime_type": "audio/mp3"})
     try:
         while uploaded.state and uploaded.state.name == "PROCESSING":
+            ST.video_phase(0.45, "Gemini is processing the audio")
             time.sleep(5)
             uploaded = client.files.get(name=uploaded.name)
         if uploaded.state and uploaded.state.name == "FAILED":
@@ -271,7 +428,8 @@ def summarize_with_gemini(audio: Path) -> dict:
         last_err = None
         for attempt in range(1, 5):
             try:
-                print(f"Generating summary (attempt {attempt})...")
+                ST.video_phase(0.55 + 0.1 * (attempt - 1), f"Writing summary (attempt {attempt})")
+                ST.say(f"Asking Gemini for the summary (attempt {attempt})")
                 resp = client.models.generate_content(
                     model=GEMINI_MODEL,
                     contents=[uploaded, PROMPT],
@@ -285,7 +443,7 @@ def summarize_with_gemini(audio: Path) -> dict:
             except Exception as e:
                 last_err = e
                 wait = 30 * attempt
-                print(f"  Gemini error: {e}. Retrying in {wait}s...")
+                ST.say(f"Gemini error: {type(e).__name__}. Retrying in {wait}s")
                 time.sleep(wait)
         raise RuntimeError(f"Gemini failed after retries: {last_err}")
     finally:
@@ -328,17 +486,19 @@ def process_video(video_url: str, forced_label: str | None, cookiefile: Path | N
     """Summarize one video. Returns True if a new summary was added."""
     video_id = video_id_from_url(video_url)
     if any(s.get("id") == video_id for s in data["summaries"]):
-        print(f"  {video_id}: already summarized, skipping.")
+        ST.say(f"{video_id}: already summarized, skipping")
         return False
 
-    print(f"  {video_id}: summarizing {video_url}")
+    ST.say(f"New video {video_id}")
+    ST.video_phase(0.02, "Downloading audio")
     result = download_audio(video_url, cookiefile)
     if result is None:
-        print("  Video is live or unavailable right now. Will try again next run.")
+        ST.say("Video is live or unavailable right now - will retry next run")
         return False
     audio, info = result
 
     summary = summarize_with_gemini(audio)
+    ST.video_phase(0.97, "Saving summary")
     date, label = service_date_and_label(info, forced_label)
 
     entry = {
@@ -352,22 +512,30 @@ def process_video(video_url: str, forced_label: str | None, cookiefile: Path | N
     data["summaries"].insert(0, entry)
     data["summaries"].sort(key=lambda s: (s.get("date", ""), s.get("id", "")), reverse=True)
     SUMMARIES_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    print(f"  Saved summary for {date} ({label}).")
+    ST.say(f"Saved {label} summary for {date}")
     audio.unlink(missing_ok=True)
     return True
 
 
-def process_source(src: dict, cookies: list[dict], cookiefile: Path | None, data: dict) -> None:
+def process_source(src: dict, idx: int, cookies: list[dict], cookiefile: Path | None, data: dict) -> None:
+    ST.begin_source(idx, src["name"])
     urls = find_video_urls(src["url"], src["name"], cookies)[:LATEST_COUNT]
-    for n, url in enumerate(urls):
+    done_ids = {s.get("id") for s in data["summaries"]}
+    plan = [u for u in urls if video_id_from_url(u) not in done_ids]
+    ST.src_total, ST.src_done = len(plan), 0
+    ST.say(f"Checked {len(urls)} newest videos: {len(plan)} new, {len(urls) - len(plan)} already done")
+
+    for n, url in enumerate(plan):
         added = process_video(url, src["label"], cookiefile, data)
-        if added and n < len(urls) - 1:
-            time.sleep(65)  # stay under Gemini's free-tier per-minute token limit
+        ST.video_finished(added)
+        if added and n < len(plan) - 1:
+            ST.set_step("Pausing 65 s (Gemini free-tier rate limit)")
+            time.sleep(65)
 
 
-def main() -> int:
+def run() -> int:
     if not os.environ.get("GEMINI_API_KEY"):
-        print("GEMINI_API_KEY is not set.", file=sys.stderr)
+        ST.say("ERROR: GEMINI_API_KEY secret is not set")
         return 1
 
     cookies = load_cookies()
@@ -378,19 +546,32 @@ def main() -> int:
     if VIDEO_URL:
         url = VIDEO_URL.split("?")[0].rstrip("/")
         label = SOURCES[1]["label"] if "/channels/" in url else None
-        print(f"Manual run for {url}")
-        process_video(url, label, cookiefile, data)
+        ST.n_sources = 1
+        ST.begin_source(0, "manual")
+        ST.src_total = 1
+        ST.video_finished(process_video(url, label, cookiefile, data))
         return 0
 
     failures = 0
-    for src in SOURCES:
-        print(f"\n=== {src['name']}: {src['url']} ===")
+    for idx, src in enumerate(SOURCES):
         try:
-            process_source(src, cookies, cookiefile, data)
+            process_source(src, idx, cookies, cookiefile, data)
         except Exception as e:  # one failing source must not block the others
             failures += 1
-            print(f"ERROR in {src['name']}: {e}", file=sys.stderr)
+            ST.say(f"ERROR in {src['name']}: {e}")
     return 1 if failures else 0
+
+
+def main() -> int:
+    ST.say("Run started")
+    ST.publish(force=True)
+    rc = 1
+    try:
+        rc = run()
+    except Exception as e:
+        ST.say(f"ERROR: {e}")
+    ST.finish(error=rc != 0)
+    return rc
 
 
 if __name__ == "__main__":

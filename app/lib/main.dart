@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,10 @@ import 'package:url_launcher/url_launcher.dart';
 const String kSummariesUrl =
     'https://raw.githubusercontent.com/burnnnnnnnnnnnnre-dotcom/literate-guacamole/main/summaries.json';
 
+// Live status published by the backend job (see summarize.py), used by the Console tab.
+const String kStatusUrl =
+    'https://raw.githubusercontent.com/burnnnnnnnnnnnnre-dotcom/literate-guacamole/status/status.json';
+
 // Palette: ink-black ground, parchment text, oxidized-copper accent.
 const Color _ink = Color(0xFF0C0F12);
 const Color _panel = Color(0xFF141A1F);
@@ -18,6 +23,7 @@ const Color _rule = Color(0xFF26313A);
 const Color _parchment = Color(0xFFE9E4D6);
 const Color _muted = Color(0xFF8E9A9C);
 const Color _copper = Color(0xFF6FB7A5);
+const Color _alert = Color(0xFFE08A6B);
 
 const String _serif = 'serif';
 
@@ -47,7 +53,7 @@ class OpenBoreApp extends StatelessWidget {
         scaffoldBackgroundColor: _ink,
         dividerColor: _rule,
       ),
-      home: const HomePage(),
+      home: const Shell(),
     );
   }
 }
@@ -526,6 +532,378 @@ class _Notice extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Shell: bottom navigation between Summaries and Console
+// ----------------------------------------------------------------------------
+
+class Shell extends StatefulWidget {
+  const Shell({super.key});
+
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          const HomePage(),
+          ConsolePage(active: _tab == 1),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: (i) => setState(() => _tab = i),
+        backgroundColor: _panel,
+        indicatorColor: const Color(0xFF1F3A35),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.menu_book_outlined),
+            selectedIcon: Icon(Icons.menu_book),
+            label: 'Summaries',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.terminal),
+            label: 'Console',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Console: live view of what the background job is doing
+// ----------------------------------------------------------------------------
+
+class LogLine {
+  final String time;
+  final String msg;
+  LogLine(this.time, this.msg);
+}
+
+class ConsoleStatus {
+  final String state; // running | idle | error
+  final String step;
+  final String source;
+  final String runUrl;
+  final double progress;
+  final DateTime? updated;
+  final List<LogLine> log;
+
+  ConsoleStatus.fromJson(Map<String, dynamic> j)
+      : state = '${j['state'] ?? 'idle'}',
+        step = '${j['step'] ?? ''}',
+        source = '${j['source'] ?? ''}',
+        runUrl = '${j['run_url'] ?? ''}',
+        progress = ((j['progress'] ?? 0) as num).toDouble().clamp(0.0, 1.0),
+        updated = DateTime.tryParse('${j['updated'] ?? ''}'),
+        log = (j['log'] is List)
+            ? (j['log'] as List)
+                .whereType<Map>()
+                .map((m) => LogLine('${m['t'] ?? ''}', '${m['msg'] ?? ''}'))
+                .toList()
+            : <LogLine>[];
+}
+
+String _ago(DateTime? d) {
+  if (d == null) return 'never';
+  final secs = DateTime.now().difference(d).inSeconds;
+  if (secs < 10) return 'just now';
+  if (secs < 60) return '${secs}s ago';
+  if (secs < 3600) return '${secs ~/ 60} min ago';
+  if (secs < 86400) return '${secs ~/ 3600} h ago';
+  return '${secs ~/ 86400} d ago';
+}
+
+class ConsolePage extends StatefulWidget {
+  final bool active;
+  const ConsolePage({super.key, required this.active});
+
+  @override
+  State<ConsolePage> createState() => _ConsolePageState();
+}
+
+class _ConsolePageState extends State<ConsolePage> {
+  ConsoleStatus? _status;
+  bool _loading = true;
+  bool _missing = false;
+  bool _offline = false;
+  Timer? _timer;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) _start();
+  }
+
+  @override
+  void didUpdateWidget(ConsolePage old) {
+    super.didUpdateWidget(old);
+    if (widget.active && !old.active) _start();
+    if (!widget.active && old.active) _stop();
+  }
+
+  void _start() {
+    _fetch();
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _fetch());
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  void dispose() {
+    _stop();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetch() async {
+    try {
+      final uri = Uri.parse(
+          '$kStatusUrl?t=${DateTime.now().millisecondsSinceEpoch}');
+      final res = await http.get(uri).timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      if (res.statusCode == 404) {
+        setState(() {
+          _missing = true;
+          _offline = false;
+          _loading = false;
+        });
+        return;
+      }
+      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
+      final j = jsonDecode(utf8.decode(res.bodyBytes));
+      final atBottom = !_scroll.hasClients ||
+          _scroll.position.maxScrollExtent - _scroll.offset < 60;
+      setState(() {
+        _status = ConsoleStatus.fromJson(Map<String, dynamic>.from(j as Map));
+        _missing = false;
+        _offline = false;
+        _loading = false;
+      });
+      if (atBottom) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scroll.hasClients) {
+            _scroll.jumpTo(_scroll.position.maxScrollExtent);
+          }
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _offline = true;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = _status;
+    final Widget body;
+
+    if (_loading) {
+      body = const Center(child: CircularProgressIndicator(color: _copper));
+    } else if (st == null) {
+      body = _Notice(
+        title: _missing ? 'No runs yet' : "Couldn't reach GitHub",
+        body: _missing
+            ? 'The job runs on its own after each service, about 9 to 11 PM Eastern on Sundays and Wednesdays. Its live progress will show up here.'
+            : 'Check your internet connection. This page retries every few seconds.',
+      );
+    } else {
+      body = _buildStatus(st);
+    }
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 20, 22, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Console',
+              style: TextStyle(
+                fontFamily: _serif,
+                fontSize: 25,
+                fontWeight: FontWeight.w600,
+                color: _parchment,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'What the background job is doing',
+              style: TextStyle(fontSize: 14, color: _muted),
+            ),
+            const SizedBox(height: 22),
+            Expanded(child: body),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatus(ConsoleStatus st) {
+    final stale = st.state == 'running' &&
+        st.updated != null &&
+        DateTime.now().difference(st.updated!).inMinutes > 75;
+
+    String label;
+    Color color;
+    if (stale) {
+      label = 'Stalled';
+      color = _alert;
+    } else if (st.state == 'running') {
+      label = 'Running';
+      color = _copper;
+    } else if (st.state == 'error') {
+      label = 'Finished with errors';
+      color = _alert;
+    } else {
+      label = 'Idle';
+      color = _muted;
+    }
+
+    final value = st.state == 'running' && !stale ? st.progress : 1.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: TextStyle(
+                  fontSize: 15, fontWeight: FontWeight.w600, color: color),
+            ),
+            const Spacer(),
+            Text(
+              _offline
+                  ? 'Offline, last update ${_ago(st.updated)}'
+                  : 'Updated ${_ago(st.updated)}',
+              style: const TextStyle(fontSize: 13, color: _muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: LinearProgressIndicator(
+            value: value,
+            minHeight: 6,
+            color: color,
+            backgroundColor: _rule,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                st.step.isEmpty ? '-' : st.step,
+                style: const TextStyle(
+                    fontSize: 15.5, height: 1.35, color: _parchment),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              '${(value * 100).round()}%',
+              style: const TextStyle(fontSize: 15.5, color: _muted),
+            ),
+          ],
+        ),
+        if (st.source.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              'Source: ${st.source}',
+              style: const TextStyle(fontSize: 13, color: _muted),
+            ),
+          ),
+        const SizedBox(height: 18),
+        Expanded(
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF080A0C),
+              border: Border.all(color: _rule),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: st.log.isEmpty
+                ? const Text('No log lines yet.',
+                    style: TextStyle(color: _muted, fontFamily: 'monospace'))
+                : ListView.builder(
+                    controller: _scroll,
+                    itemCount: st.log.length,
+                    itemBuilder: (context, i) {
+                      final l = st.log[i];
+                      final bad = l.msg.startsWith('ERROR') ||
+                          l.msg.contains('error');
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text.rich(
+                          TextSpan(children: [
+                            TextSpan(
+                              text: '${l.time}  ',
+                              style: const TextStyle(color: _muted),
+                            ),
+                            TextSpan(
+                              text: l.msg,
+                              style: TextStyle(
+                                  color: bad ? _alert : _parchment),
+                            ),
+                          ]),
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12.5,
+                            height: 1.4,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+        if (st.runUrl.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => launchUrl(
+                Uri.parse(st.runUrl),
+                mode: LaunchMode.externalApplication,
+              ),
+              icon: const Icon(Icons.open_in_new, size: 18, color: _copper),
+              label: const Text(
+                'Open full logs on GitHub',
+                style: TextStyle(color: _copper),
+              ),
+              style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            ),
+          ),
+      ],
     );
   }
 }
