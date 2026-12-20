@@ -1,0 +1,117 @@
+name: Record Live Broadcast
+
+# Use this when the church doesn't upload the video afterwards. A virtual browser
+# opens the broadcast like a viewer, makes sure it is playing and UNMUTED, and
+# records the sound until the broadcast ends. Then it is summarized as usual.
+#
+# Each service gets two cron lines (one for EST, one for EDT) starting ~15 minutes
+# before the usual start. The job waits up to 30 minutes for the broadcast to go live,
+# and a run exits right away if that service has already been recorded, so the
+# "wrong" line of each pair does no harm.
+
+on:
+  schedule:
+    # Sunday morning (starts 10:45 AM ET)
+    - cron: "30 14 * * 0"   # 10:30 AM EDT
+    - cron: "30 15 * * 0"   # 10:30 AM EST
+    # Sunday night (starts ~6 PM ET)
+    - cron: "45 21 * * 0"   # 5:45 PM EDT
+    - cron: "45 22 * * 0"   # 5:45 PM EST
+    # Wednesday night (starts 7 PM ET)
+    - cron: "45 22 * * 3"   # 6:45 PM EDT
+    - cron: "45 23 * * 3"   # 6:45 PM EST
+  workflow_dispatch:
+    inputs:
+      wait_minutes:
+        description: "How long to wait for the broadcast to go live"
+        default: "30"
+      max_minutes:
+        description: "Longest recording allowed"
+        default: "170"
+      force:
+        description: "true = record even if this service already has a summary"
+        default: "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: record-live
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 230
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish starting status
+        continue-on-error: true
+        run: |
+          mkdir .status && cd .status
+          git init -q -b status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cat > status.json <<EOF2
+          {"state":"running","step":"Setting up the live recorder","source":"live","progress":0.02,"started":"$NOW","updated":"$NOW","run_url":"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}","log":[{"t":"$(TZ=America/New_York date +%H:%M:%S)","msg":"Live recorder queued - installing tools"}]}
+          EOF2
+          git add status.json
+          git commit -q -m status
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" status
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb pulseaudio pulseaudio-utils
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+
+      - name: Watch and record the broadcast
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FB_COOKIES: ${{ secrets.FB_COOKIES }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_URL: https://vimeo.com/event/5071985
+          LIVE_URL: https://vimeo.com/event/5071985
+          WAIT_MINUTES: ${{ inputs.wait_minutes || '30' }}
+          MAX_MINUTES: ${{ inputs.max_minutes || '170' }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/xdg-runtime
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          pulseaudio -D --exit-idle-time=-1 || true
+          sleep 3
+          pactl load-module module-null-sink sink_name=rec sink_properties=device.description=rec
+          pactl set-default-sink rec
+          pactl list short sources
+          xvfb-run -a -s "-screen 0 1280x720x24" python record_live.py
+
+      - name: Commit new summary
+        if: ${{ !cancelled() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add summaries.json
+          if git diff --cached --quiet; then
+            echo "No new summary to commit."
+          else
+            git commit -m "Add live service summary"
+            git pull --rebase
+            git push
+          fi
+
+      - name: Upload debug screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-debug
+          path: debug/
+          if-no-files-found: ignore

@@ -596,7 +596,12 @@ def process_video(video_url: str, cookiefile: Path | None, data: dict) -> bool:
         "video_url": video_url,
         **summary,
     }
-    data["summaries"] = [s for s in data["summaries"] if s.get("id") != video_id]  # replace on re-run
+    # Replace on re-run, and let a full upload replace a live recording of the same service.
+    data["summaries"] = [
+        s for s in data["summaries"]
+        if s.get("id") != video_id
+        and not (s.get("live") and s.get("date") == date and s.get("service") == label)
+    ]
     data["summaries"].insert(0, entry)
     data["summaries"].sort(key=lambda s: (s.get("date", ""), s.get("id", "")), reverse=True)
     SUMMARIES_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
