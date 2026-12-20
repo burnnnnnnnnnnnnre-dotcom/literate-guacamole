@@ -1,5 +1,13 @@
 # Church of the Open Bore
 
+> **Hi, I'm a young gay guy, and yes, I vibe-coded this. Sorry!**
+>
+> I know, I know. I didn't want to sink time into learning a whole new set of skills for one tiny app I'll use a few times a week, so I let an AI write it. If the code is messy or weird, that's why. Please be kind.
+>
+> **Why this exists:** I go to a pretty conservative church, and honestly it's a conservative hellhole and I hate it. This app writes up each service for me so I can keep up without having to sit through every minute of it. That's the whole story.
+
+---
+
 Automatic summaries of the weekly Vimeo livestream, shown in a dark-mode Android app. Free to run.
 
 ## One-time setup
