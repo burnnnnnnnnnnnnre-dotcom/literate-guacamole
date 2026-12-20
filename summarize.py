@@ -352,6 +352,34 @@ def find_video_urls(target: str, tag: str, cookies: list[dict]) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Step 2: download audio
 # --------------------------------------------------------------------------- #
+def _auth_opts() -> dict:
+    """Optional Vimeo login for yt-dlp (VIMEO_USERNAME / VIMEO_PASSWORD secrets)."""
+    u, pw = os.environ.get("VIMEO_USERNAME", ""), os.environ.get("VIMEO_PASSWORD", "")
+    return {"username": u, "password": pw} if u and pw else {}
+
+
+def _short(e: Exception) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "").strip()[:140]
+
+
+def extract_with_fallback(url: str, opts: dict, download: bool):
+    """Try the normal video page first, then the embeddable player page, which
+    often works for public videos even when the web page demands a login."""
+    candidates = [url]
+    vid = video_id_from_url(url)
+    if vid.isdigit():
+        candidates.append(f"https://player.vimeo.com/video/{vid}")
+    last: Exception | None = None
+    for c in candidates:
+        try:
+            with YoutubeDL({**opts, **_auth_opts()}) as ydl:
+                return ydl.extract_info(c, download=download)
+        except Exception as e:
+            last = e
+            ST.say(f"Vimeo refused {c.split('//', 1)[1][:40]}: {_short(e)}")
+    raise last  # type: ignore[misc]
+
+
 def download_audio(url: str, cookiefile: Path | None) -> tuple[Path, dict] | None:
     opts = {
         "format": "bestaudio/best",
@@ -372,8 +400,7 @@ def download_audio(url: str, cookiefile: Path | None) -> tuple[Path, dict] | Non
         opts["cookiefile"] = str(cookiefile)
 
     (WORK_DIR / "audio.mp3").unlink(missing_ok=True)
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    info = extract_with_fallback(url, opts, True)
 
     audio = WORK_DIR / "audio.mp3"
     if not info or not audio.exists():
@@ -499,8 +526,7 @@ def peek_info(url: str, cookiefile: Path | None) -> dict | None:
     if cookiefile:
         opts["cookiefile"] = str(cookiefile)
     try:
-        with YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=False)
+        return extract_with_fallback(url, opts, False)
     except Exception as e:
         ST.say(f"Couldn't read details for {url.rsplit('/', 1)[-1]}: {type(e).__name__}")
         return None

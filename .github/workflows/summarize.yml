@@ -78,6 +78,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FB_COOKIES: ${{ secrets.FB_COOKIES }}
+          VIMEO_USERNAME: ${{ secrets.VIMEO_USERNAME }}   # optional alternative to cookies
+          VIMEO_PASSWORD: ${{ secrets.VIMEO_PASSWORD }}
           TARGET_URL: https://vimeo.com/event/5071985      # Sunday morning + Wednesday
           NIGHT_URL: https://vimeo.com/channels/cod        # Sunday night
           LATEST_COUNT: ${{ inputs.count || '3' }}
