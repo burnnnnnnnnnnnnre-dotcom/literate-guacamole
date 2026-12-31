@@ -1,6 +1,33 @@
 {
   "summaries": [
     {
+      "id": "live-20261230-1859",
+      "date": "2026-12-30",
+      "service": "Wednesday Night Service",
+      "title": "12-30-26 Wed PM",
+      "video_url": "https://vimeo.com/event/5071985",
+      "live": true,
+      "tldr": "In this final service of the year at Open Door Church, the pastor reflects on a challenging year marked by COVID and recovery. Drawing from Luke 2, Leviticus 12, and Romans 12, the sermon emphasizes the ongoing spiritual journey and God's faithful provision. Members are encouraged to apply revival messages personally and collectively as they prepare for the coming year.",
+      "scriptures": [
+        "Luke 2 - Recounts the story of Jesus, the light of the world, and the precious saints who witnessed His birth",
+        "Leviticus 12 - Details the laws of purification after childbirth, including burnt and sin offerings",
+        "Romans 12 - Exhorts believers to present their bodies as a living sacrifice and outlines spiritual service and gifts"
+      ],
+      "key_takeaways": [
+        "The church is closing the year with gratitude for God's sustaining grace through sickness and COVID.",
+        "Believers are encouraged to apply messages of revival personally and within their local communities.",
+        "The sermon highlights three key passages: Luke 2, Leviticus 12, and Romans 12.",
+        "Congregants are urged to pray fervently for church members facing health struggles and loss.",
+        "The message points to Jesus as the ultimate sacrifice and the source of true spiritual life.",
+        "Members are reminded to offer their bodies as living sacrifices in service to God."
+      ],
+      "rhetorical_themes": [
+        "Reflective Tone - Looking back on a difficult year with gratitude and forward with hope.",
+        "Scriptural Progression - Moving systematically through multiple biblical texts to build a comprehensive theological argument.",
+        "Pastoral Appeal - Directly addressing the congregation to encourage perseverance, prayer, and active service."
+      ]
+    },
+    {
       "id": "live-20261227-1813",
       "date": "2026-12-27",
       "service": "Sunday Night Service",
